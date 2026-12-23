@@ -1,0 +1,12 @@
+# Python virtual environment & cache
+venv/
+__pycache__/
+*.py[cod]
+
+# Local SQLite database & environment file
+tickets.db
+.env
+
+# Uploaded files (keep folder via .gitkeep)
+uploads/*
+!uploads/.gitkeep
