@@ -1,5 +1,6 @@
 """FastAPI application entry point for Ticket Management & File Storage."""
 
+import logging
 import os
 import re
 import uuid
@@ -8,10 +9,12 @@ from pathlib import Path
 from typing import List, Optional
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import ValidationError
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 import crud
@@ -21,6 +24,8 @@ from database import engine, get_db
 
 # Load environment variables from .env if present
 load_dotenv()
+
+logger = logging.getLogger("uvicorn.error")
 
 # File storage configuration
 BASE_DIR = Path(__file__).resolve().parent
@@ -32,9 +37,15 @@ ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".txt"}
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Initialize database tables and ensure the local uploads folder exists."""
+    """Verify MySQL connectivity, create tables, and ensure local uploads folder exists."""
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    models.Base.metadata.create_all(bind=engine)
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        models.Base.metadata.create_all(bind=engine)
+    except SQLAlchemyError as exc:
+        logger.error("Failed to connect to MySQL database or initialize tables: %s", exc)
+        raise RuntimeError("Database initialization failed. Check DATABASE_URL and MySQL connectivity.") from exc
     yield
 
 
@@ -44,6 +55,16 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+
+@app.exception_handler(SQLAlchemyError)
+async def sqlalchemy_exception_handler(_request: Request, exc: SQLAlchemyError):
+    """Return a clean 503 response on database errors without leaking credentials."""
+    logger.error("Database operation failed: %s", exc)
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": "Database service error. Please try again later."},
+    )
 
 # Enable CORS so the React frontend can communicate with FastAPI
 raw_origins = os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
